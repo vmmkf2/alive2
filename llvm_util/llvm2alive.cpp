@@ -683,11 +683,13 @@ public:
     return phi;
   }
 
-  RetTy visitBranchInst(llvm::BranchInst &i) {
-    auto &dst_true = getBB(i.getSuccessor(0));
-    if (i.isUnconditional())
-      return make_unique<Branch>(dst_true);
+  // LLVM-23 split BranchInst into UncondBrInst/CondBrInst.
+  RetTy visitUncondBrInst(llvm::UncondBrInst &i) {
+    return make_unique<Branch>(getBB(i.getSuccessor(0)));
+  }
 
+  RetTy visitCondBrInst(llvm::CondBrInst &i) {
+    auto &dst_true = getBB(i.getSuccessor(0));
     auto &dst_false = getBB(i.getSuccessor(1));
     auto cond = get_operand(i.getCondition());
     if (!cond)
@@ -739,7 +741,9 @@ public:
     LIFETIME_UNKNOWN
   };
   LifetimeKind getLifetimeKind(llvm::IntrinsicInst &i) {
-    llvm::Value *Ptr = i.getOperand(1);
+    // LLVM-23 dropped the lifetime intrinsics' size argument: the pointer
+    // is operand 0 then instead of operand 1.
+    llvm::Value *Ptr = i.arg_size() == 2 ? i.getOperand(1) : i.getOperand(0);
 
     if (isa<llvm::UndefValue>(Ptr))
       // lifetime with undef ptr is no-op
@@ -1187,7 +1191,12 @@ public:
     case llvm::Intrinsic::lifetime_start:
     case llvm::Intrinsic::lifetime_end:
     {
-      PARSE_BINOP();
+      // LLVM-23 dropped the size argument; the pointer is operand 0 then.
+      auto ty = llvm_type2alive(i.getType());
+      auto b = get_operand(i.arg_size() == 2 ? i.getOperand(1)
+                                             : i.getOperand(0));
+      if (!ty || !b)
+        return error(i);
       switch (getLifetimeKind(i)) {
       case LIFETIME_START:
         return make_unique<StartLifetime>(*b);
